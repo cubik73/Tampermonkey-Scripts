@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Image Intrinsic vs Displayed Size Highlighter
 // @namespace    http://tampermonkey.net/
-// @version      1.6.1
+// @version      1.6.2
 // @description  Highlights <img> elements whose displayed size differs significantly from their intrinsic (natural) size — especially images downloaded much larger than they're shown, which waste bandwidth — and gives well-sized images a green outline. Also labels each <img> with the filename of its currently selected source.
 // @author       Rob Wood
 // @license      MIT
@@ -23,7 +23,7 @@
 
     // Kept in sync with the @version header above (shown in the panel so
     // it's obvious at a glance which build is running on a page).
-    const SCRIPT_VERSION = '1.6.1';
+    const SCRIPT_VERSION = '1.6.2';
 
     // ---------------------------------------------------------------------
     // Config — tweak these thresholds to taste
@@ -194,6 +194,13 @@
         if (!src) return '(no source)';
         try {
             const u = new URL(src, location.href);
+            // Image-optimiser endpoints (Astro /_image/?href=, Next.js
+            // /_next/image?url=, etc.) carry the real file in a query param.
+            const inner = u.searchParams.get('href') || u.searchParams.get('url') || u.searchParams.get('src');
+            if (inner) {
+                const w = u.searchParams.get('w');
+                return filenameFromSrc(inner) + (w ? ` @${w}w` : '');
+            }
             const parts = u.pathname.split('/');
             return parts[parts.length - 1] || u.pathname;
         } catch (e) {
