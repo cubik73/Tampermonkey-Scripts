@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Responsive Layout Grid Overlay
 // @namespace    http://tampermonkey.net/
-// @version      0.1.0
+// @version      0.3.0
 // @description  Overlays a configurable column grid (columns, gutters, margins, max width, baseline) on any page, with per-breakpoint settings, to check that content lines up. Never changes the page layout.
 // @author       Rob Wood
 // @license      MIT
@@ -21,16 +21,16 @@
     'use strict';
 
     // Kept in sync with the @version header above.
-    const SCRIPT_VERSION = '0.1.0';
+    const SCRIPT_VERSION = '0.3.0';
 
-    // Lengths are any CSS length (px, rem, vw, %, clamp(), calc()…), so a
-    // grid can be described exactly as the site's own CSS describes it.
+    // Lengths are CSS strings (px, rem, vw, %, clamp(), calc()…); a bare
+    // number means px. maxWidth and baseline use '' for "none"/"off".
     const DEFAULTS = {
         enabled: false,
         collapsed: false,
         color: '#ff3366',
         opacity: 0.15,
-        baseline: '',      // row height for horizontal baseline lines; empty = off
+        baseline: '',      // row height for horizontal baseline lines
         showNumbers: true,
         breakpoints: [
             { min: 0,    columns: 4,  gutter: '16px', margin: '16px', maxWidth: '' },
@@ -42,11 +42,26 @@
     // Per site, since every site has its own grid.
     const STORAGE_KEY = `lg-settings:${location.host}`;
 
+    // Normalises stored values: v0.2 saved px numbers, v0.1 saved strings.
+    const toLen = (v) => (v == null ? '' : typeof v === 'number' ? `${v}px` : String(v).trim());
+    // What actually goes into CSS: a bare number gets px.
+    const cssLen = (v) => {
+        const t = String(v).trim();
+        return /^-?(\d+\.?\d*|\.\d+)$/.test(t) ? `${t}px` : t;
+    };
+    const validLen = (prop, v) => v.trim() === '' || CSS.supports(prop, cssLen(v));
+
     function loadSettings() {
         const saved = GM_getValue(STORAGE_KEY, null);
         const s = structuredClone(DEFAULTS);
         if (saved && typeof saved === 'object') Object.assign(s, saved);
         if (!Array.isArray(s.breakpoints) || !s.breakpoints.length) s.breakpoints = structuredClone(DEFAULTS.breakpoints);
+        s.baseline = toLen(s.baseline);
+        for (const bp of s.breakpoints) {
+            bp.gutter = toLen(bp.gutter);
+            bp.margin = toLen(bp.margin);
+            bp.maxWidth = toLen(bp.maxWidth);
+        }
         return s;
     }
     let S = loadSettings();
@@ -61,7 +76,26 @@
         return best || bps.reduce((a, b) => (b.min < a.min ? b : a));
     }
 
-    const validLength = (prop, v) => v.trim() !== '' && CSS.supports(prop, v.trim());
+    // DevTools-style stepping inside a CSS value: changes the number the
+    // caret is in (or the nearest one before it), keeping its unit, so
+    // `clamp(1rem, 4vw, 3rem)` can be nudged one part at a time.
+    function stepLength(value, caret, delta) {
+        if (value.trim() === '') { value = '0px'; caret = 0; }
+        const nums = [...value.matchAll(/-?(?:\d+\.?\d*|\.\d+)/g)];
+        if (!nums.length) return null;
+        const m = nums.find((x) => caret >= x.index && caret <= x.index + x[0].length)
+            || nums.filter((x) => x.index < caret).pop()
+            || nums[0];
+        let n = Math.round((parseFloat(m[0]) + delta) * 1000) / 1000;
+        // A lone length can't go negative; inside calc()/clamp() it may.
+        if (nums.length === 1) n = Math.max(0, n);
+        const s = String(n);
+        return {
+            value: value.slice(0, m.index) + s + value.slice(m.index + m[0].length),
+            start: m.index,
+            end: m.index + s.length,
+        };
+    }
 
     // ---------------------------------------------------------------------
     // Shadow DOM host: overlay + panel, isolated from page CSS both ways.
@@ -123,12 +157,13 @@
             th { font-weight: normal; opacity: .7; text-align: left; padding: 0 3px; }
             td { padding: 1px 3px; }
             tr.active td { background: #2a4a6a; }
-            input[type=text], input[type=number] {
+            input[type=number], input[type=text] {
                 font: inherit; color: #eee; background: #111;
                 border: 1px solid #555; border-radius: 3px;
-                padding: 1px 4px; width: 70px; box-sizing: border-box;
+                padding: 1px 4px; width: 64px; box-sizing: border-box;
             }
-            input.narrow { width: 50px; }
+            /* Lengths grow to fit long values like clamp() where supported. */
+            input[type=text] { field-sizing: content; width: auto; min-width: 64px; max-width: 220px; }
             input[aria-invalid=true] { border-color: #d9363e; }
             .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 4px; }
             .hint { margin-top: 4px; opacity: .6; }
@@ -154,11 +189,15 @@
                 <div class="row">
                     <label>colour <input type="color" id="color"></label>
                     <label>opacity <input type="range" id="opacity" min="0.05" max="0.6" step="0.05"></label>
-                    <label>baseline <input type="text" id="baseline" class="narrow" placeholder="off"></label>
+                    <label>baseline <input type="text" id="baseline" placeholder="off" spellcheck="false"></label>
                     <label><input type="checkbox" id="numbers"> numbers</label>
                     <button id="reset">reset</button>
                 </div>
-                <div class="hint">Lengths take any CSS value (px, rem, vw, %, clamp…). Saved per site. Alt+Shift+G toggles the grid.</div>
+                <div class="hint">
+                    Sizes take any CSS length (rem, vw, %, clamp()…); a plain number is px.<br>
+                    ↑/↓ steps the number at the cursor: ±1 · Shift ±10 · Ctrl/Cmd ±100 · Alt ±0.1.<br>
+                    Saved per site. Alt+Shift+G toggles the grid.
+                </div>
             </div>
         </div>
     `;
@@ -180,9 +219,9 @@
         gridEl.classList.toggle('hidden', !S.enabled);
         const cols = Math.max(1, Math.min(48, parseInt(bp.columns, 10) || 1));
         gridEl.style.gridTemplateColumns = `repeat(${cols}, minmax(0, 1fr))`;
-        gridEl.style.columnGap = validLength('column-gap', bp.gutter) ? bp.gutter : '0';
-        gridEl.style.paddingInline = validLength('padding-left', bp.margin) ? bp.margin : '0';
-        gridEl.style.maxWidth = validLength('max-width', bp.maxWidth) ? bp.maxWidth : 'none';
+        gridEl.style.columnGap = cssLen(bp.gutter) || '0';
+        gridEl.style.paddingInline = cssLen(bp.margin) || '0';
+        gridEl.style.maxWidth = cssLen(bp.maxWidth) || 'none';
         if (gridEl.children.length !== cols || gridEl.dataset.numbers !== String(S.showNumbers)) {
             gridEl.replaceChildren(...Array.from({ length: cols }, (_, i) => {
                 const c = document.createElement('div');
@@ -193,9 +232,10 @@
             gridEl.dataset.numbers = String(S.showNumbers);
         }
 
-        const hasBaseline = validLength('height', S.baseline);
+        const baseline = cssLen(S.baseline);
+        const hasBaseline = baseline !== '' && parseFloat(baseline) !== 0;
         baselineEl.classList.toggle('hidden', !S.enabled || !hasBaseline);
-        if (hasBaseline) host.style.setProperty('--lg-baseline', S.baseline.trim());
+        if (hasBaseline) host.style.setProperty('--lg-baseline', baseline);
         syncBaselineScroll();
 
         $('status').textContent = `${width}px · ≥${bp.min} · ${cols} col`;
@@ -211,20 +251,71 @@
     // ---------------------------------------------------------------------
     // Panel
     // ---------------------------------------------------------------------
-    function input(type, value, cls, onChange, validProp) {
+
+    // Arrow-key stepping for every field in the panel. Fires 'input' so
+    // each field's own handler validates, saves and re-renders.
+    root.addEventListener('keydown', (e) => {
+        const el = e.target;
+        if (!(el instanceof HTMLInputElement)) return;
+        if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+        if (el.type !== 'number' && !('length' in el.dataset)) return;
+        e.preventDefault();
+        const step = (e.ctrlKey || e.metaKey) ? 100 : e.shiftKey ? 10 : e.altKey ? 0.1 : 1;
+        const delta = e.key === 'ArrowUp' ? step : -step;
+
+        if (el.type === 'number') {
+            // Whole numbers only (px breakpoints, column count).
+            let v = (Number(el.value) || 0) + Math.sign(delta) * Math.max(1, Math.abs(delta));
+            if (el.min !== '') v = Math.max(Number(el.min), v);
+            if (el.max !== '') v = Math.min(Number(el.max), v);
+            el.value = v;
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            return;
+        }
+
+        const r = stepLength(el.value, el.selectionStart ?? el.value.length, delta);
+        if (!r) return;
+        el.value = r.value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.setSelectionRange(r.start, r.end);
+    });
+
+    function numberInput(value, label, onChange, { min = 0, max } = {}) {
         const el = document.createElement('input');
-        el.type = type;
+        el.type = 'number';
+        el.min = String(min);
+        if (max != null) el.max = String(max);
         el.value = value;
-        if (cls) el.className = cls;
-        if (type === 'number') el.min = '0';
+        el.setAttribute('aria-label', label);
+        el.addEventListener('input', () => {
+            const ok = el.validity.valid;
+            el.setAttribute('aria-invalid', String(!ok));
+            if (ok) { onChange(el.value); save(); render(); }
+        });
+        return el;
+    }
+
+    // `prop` is the CSS property the value is checked against.
+    function wireLength(el, value, prop, onChange) {
+        el.type = 'text';
+        el.dataset.length = '';
+        el.spellcheck = false;
+        el.value = value;
         const check = () => {
-            const ok = validProp ? (el.value.trim() === '' || CSS.supports(validProp, el.value.trim())) : el.validity.valid;
+            const ok = validLen(prop, el.value);
             el.setAttribute('aria-invalid', String(!ok));
             return ok;
         };
         check();
-        el.addEventListener('input', () => { if (check()) { onChange(el.value); save(); render(); } });
+        el.addEventListener('input', () => { if (check()) { onChange(el.value.trim()); save(); render(); } });
         return el;
+    }
+
+    function lengthInput(value, label, prop, onChange, placeholder) {
+        const el = document.createElement('input');
+        el.setAttribute('aria-label', label);
+        if (placeholder) el.placeholder = placeholder;
+        return wireLength(el, value, prop, onChange);
     }
 
     function buildBreakpointRows() {
@@ -232,23 +323,16 @@
         S.breakpoints.sort((a, b) => a.min - b.min);
         const rows = S.breakpoints.map((bp) => {
             const tr = document.createElement('tr');
-            const cells = [
-                input('number', bp.min, 'narrow', (v) => { bp.min = Math.max(0, parseInt(v, 10) || 0); }),
-                input('number', bp.columns, 'narrow', (v) => { bp.columns = Math.max(1, Math.min(48, parseInt(v, 10) || 1)); }),
-                input('text', bp.gutter, '', (v) => { bp.gutter = v; }, 'column-gap'),
-                input('text', bp.margin, '', (v) => { bp.margin = v; }, 'padding-left'),
-                input('text', bp.maxWidth, '', (v) => { bp.maxWidth = v; }, 'max-width'),
-            ];
-            cells[1].max = '48';
-            cells[1].min = '1';
-            cells[4].placeholder = 'none';
-            cells[0].setAttribute('aria-label', 'Breakpoint min-width in px');
-            cells[1].setAttribute('aria-label', 'Columns');
-            cells[2].setAttribute('aria-label', 'Gutter');
-            cells[3].setAttribute('aria-label', 'Outer margin');
-            cells[4].setAttribute('aria-label', 'Max width');
+            const minEl = numberInput(bp.min, 'Breakpoint min-width in px', (v) => { bp.min = Math.max(0, parseInt(v, 10) || 0); });
             // Re-sort only when the user leaves the field, so the row doesn't jump while typing.
-            cells[0].addEventListener('change', () => { buildBreakpointRows(); render(); });
+            minEl.addEventListener('change', () => { buildBreakpointRows(); render(); });
+            const cells = [
+                minEl,
+                numberInput(bp.columns, 'Columns', (v) => { bp.columns = Math.max(1, Math.min(48, parseInt(v, 10) || 1)); }, { min: 1, max: 48 }),
+                lengthInput(bp.gutter, 'Gutter', 'column-gap', (v) => { bp.gutter = v; }, '0'),
+                lengthInput(bp.margin, 'Outer margin', 'padding-left', (v) => { bp.margin = v; }, '0'),
+                lengthInput(bp.maxWidth, 'Max width', 'max-width', (v) => { bp.maxWidth = v; }, 'none'),
+            ];
 
             const del = document.createElement('button');
             del.textContent = '×';
@@ -287,17 +371,12 @@
         save(); render();
     }
 
+    wireLength($('baseline'), S.baseline, 'height', (v) => { S.baseline = v; });
     $('enabled').addEventListener('change', (e) => setEnabled(e.target.checked));
     $('collapse').addEventListener('click', () => { S.collapsed = !S.collapsed; save(); syncControls(); });
     $('color').addEventListener('input', (e) => { S.color = e.target.value; save(); render(); });
     $('opacity').addEventListener('input', (e) => { S.opacity = Number(e.target.value); save(); render(); });
     $('numbers').addEventListener('change', (e) => { S.showNumbers = e.target.checked; save(); render(); });
-    $('baseline').addEventListener('input', (e) => {
-        const v = e.target.value.trim();
-        const ok = v === '' || CSS.supports('height', v);
-        e.target.setAttribute('aria-invalid', String(!ok));
-        if (ok) { S.baseline = v; save(); render(); }
-    });
     $('add').addEventListener('click', () => {
         const last = S.breakpoints[S.breakpoints.length - 1];
         S.breakpoints.push({ ...last, min: Math.max(window.innerWidth, last.min + 1) });
