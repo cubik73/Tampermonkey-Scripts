@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Image Intrinsic vs Displayed Size Highlighter
 // @namespace    http://tampermonkey.net/
-// @version      1.6.2
+// @version      1.6.3
 // @description  Highlights <img> elements whose displayed size differs significantly from their intrinsic (natural) size — especially images downloaded much larger than they're shown, which waste bandwidth — and gives well-sized images a green outline. Also labels each <img> with the filename of its currently selected source.
 // @author       Rob Wood
 // @license      MIT
@@ -23,7 +23,7 @@
 
     // Kept in sync with the @version header above (shown in the panel so
     // it's obvious at a glance which build is running on a page).
-    const SCRIPT_VERSION = '1.6.2';
+    const SCRIPT_VERSION = '1.6.3';
 
     // ---------------------------------------------------------------------
     // Config — tweak these thresholds to taste
@@ -242,8 +242,19 @@
         // window moves to a different-DPR monitor, and a stale value
         // here would silently misclassify images after either happens.
         const dpr = window.devicePixelRatio || 1;
-        const idealW = dispW * dpr;
-        const idealH = dispH * dpr;
+        // object-fit draws the bitmap at a different size from the box;
+        // measure against the drawn size, not the element box.
+        const nw = img.naturalWidth, nh = img.naturalHeight;
+        const fit = getComputedStyle(img).objectFit;
+        let scale = null;
+        if (fit === 'contain') scale = Math.min(dispW / nw, dispH / nh);
+        else if (fit === 'cover') scale = Math.max(dispW / nw, dispH / nh);
+        else if (fit === 'none') scale = 1;
+        else if (fit === 'scale-down') scale = Math.min(1, dispW / nw, dispH / nh);
+        const drawW = scale === null ? dispW : nw * scale;
+        const drawH = scale === null ? dispH : nh * scale;
+        const idealW = drawW * dpr;
+        const idealH = drawH * dpr;
 
         const overRatio = (img.naturalWidth * img.naturalHeight) / (idealW * idealH);
         const underRatio = (idealW * idealH) / (img.naturalWidth * img.naturalHeight);
