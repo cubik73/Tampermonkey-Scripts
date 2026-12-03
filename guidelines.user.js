@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Webpage Guidelines
 // @namespace    http://tampermonkey.net/
-// @version      0.1.1
+// @version      0.1.2
 // @description  Add moveable horizontal and vertical guide lines to webpages
 // @author       Rob Wood
 // @license      MIT
@@ -677,14 +677,14 @@
             // Load horizontal lines
             if (data.horizontal && Array.isArray(data.horizontal)) {
                 data.horizontal.forEach(pos => {
-                    addHorizontalLine(pos);
+                    addHorizontalLine(pos - window.scrollY); // saved as document coords
                 });
             }
             
             // Load vertical lines
             if (data.vertical && Array.isArray(data.vertical)) {
                 data.vertical.forEach(pos => {
-                    addVerticalLine(pos);
+                    addVerticalLine(pos - window.scrollX);
                 });
             }
             
@@ -735,14 +735,14 @@
                 // Load horizontal lines
                 if (data.horizontal && Array.isArray(data.horizontal)) {
                     data.horizontal.forEach(pos => {
-                        addHorizontalLine(pos);
+                        addHorizontalLine(pos - window.scrollY); // saved as document coords
                     });
                 }
                 
                 // Load vertical lines
                 if (data.vertical && Array.isArray(data.vertical)) {
                     data.vertical.forEach(pos => {
-                        addVerticalLine(pos);
+                        addVerticalLine(pos - window.scrollX);
                     });
                 }
                 
