@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Responsive Viewport Overlay
 // @namespace    http://tampermonkey.net/
-// @version      1.8.4.5
+// @version      1.8.4.6
 // @description  Adds a movable and customizable overlay to any webpage, showing the current viewport dimensions. It’s designed to help web developers and designers quickly simulate screen sizes and test responsive layouts in real time.
 // @author       Rob Wood
 // @license      MIT
@@ -127,6 +127,7 @@
       border-radius: 4px;
       border: 1px solid #ccc;
       flex: 1;
+      min-width: 0; /* let inputs shrink below their intrinsic width on narrow screens */
     }
     
     /* Toggle Switch Styles */
